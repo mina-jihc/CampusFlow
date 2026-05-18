@@ -1,0 +1,144 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function authEmail() {
+      return request.auth.token.email != null ? request.auth.token.email : '';
+    }
+
+    function institutionalEmail() {
+      return authEmail().matches('.*@jihc\\.edu\\.kz$');
+    }
+
+    function hasUserDoc() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentRole() {
+      return hasUserDoc() ? currentUserDoc().data.role : '';
+    }
+
+    function isParentRole(role) {
+      return role in ['Parent', 'parent'];
+    }
+
+    function isStudentRole(role) {
+      return role in ['Student', 'student'];
+    }
+
+    function isStaffRole(role) {
+      return role in [
+        'Accountant',
+        'Librarian',
+        'Vice Principal',
+        'accountant',
+        'librarian',
+        'vice_principal',
+      ];
+    }
+
+    function isStaffUser() {
+      return hasUserDoc() && isStaffRole(currentRole());
+    }
+
+    function canHoldRole(role) {
+      return role == null ||
+        role == '' ||
+        isParentRole(role) ||
+        institutionalEmail();
+    }
+
+    function ownsUser(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function isParentLessonRequest(data) {
+      return isParentRole(currentRole()) &&
+        data.type == 'Lesson Excuse Request' &&
+        data.targetRole in ['Vice Principal', 'vice_principal'];
+    }
+
+    function isStudentStaffRequest(data) {
+      return isStudentRole(currentRole()) &&
+        isStaffRole(data.targetRole);
+    }
+
+    match /colleges/{collegeId} {
+      allow read: if true;
+      allow write: if isStaffUser();
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && (
+        ownsUser(userId) ||
+        isStaffUser() ||
+        isStaffRole(resource.data.role)
+      );
+
+      allow create: if ownsUser(userId) &&
+        request.resource.data.uid == userId &&
+        request.resource.data.email == authEmail() &&
+        canHoldRole(request.resource.data.role);
+
+      allow update: if
+        (
+          ownsUser(userId) &&
+          request.resource.data.uid == userId &&
+          request.resource.data.email == resource.data.email &&
+          canHoldRole(request.resource.data.role)
+        ) ||
+        isStaffUser();
+
+      allow delete: if false;
+    }
+
+    match /requests/{requestId} {
+      allow read: if signedIn() && (
+        resource.data.studentId == request.auth.uid ||
+        isStaffUser()
+      );
+
+      allow create: if signedIn() &&
+        request.resource.data.studentId == request.auth.uid &&
+        request.resource.data.studentEmail == authEmail() &&
+        request.resource.data.requesterRole == currentRole() &&
+        (
+          isParentLessonRequest(request.resource.data) ||
+          isStudentStaffRequest(request.resource.data)
+        );
+
+      allow update: if signedIn() && (
+        resource.data.studentId == request.auth.uid ||
+        isStaffUser()
+      );
+
+      allow delete: if signedIn() && (
+        resource.data.studentId == request.auth.uid ||
+        isStaffUser()
+      );
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if signedIn() &&
+        resource.data.userId == request.auth.uid;
+
+      allow create: if signedIn() && hasUserDoc();
+
+      allow update: if signedIn() &&
+        resource.data.userId == request.auth.uid &&
+        request.resource.data.userId == resource.data.userId &&
+        request.resource.data.diff(resource.data).changedKeys().hasOnly(['isRead']);
+
+      allow delete: if false;
+    }
+  }
+}
